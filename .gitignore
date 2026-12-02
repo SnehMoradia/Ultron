@@ -37,6 +37,16 @@ yarn-error.log*
 # local dev runtime memory/secret storage
 /.data/
 
+# android build artifacts & signing keys
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/*.jks
+/android/*.keystore
+/android/app/*.jks
+/android/app/*.keystore
+
 # vercel
 .vercel
 

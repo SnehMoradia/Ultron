@@ -1,0 +1,72 @@
+plugins {
+    id 'com.android.application'
+}
+
+def rawUrl = project.findProperty("ULTRON_APP_URL") ?: System.getenv("ULTRON_APP_URL") ?: "https://ultron.vercel.app"
+def ultronUrl = rawUrl.toString().trim().replaceAll("/+\$", "")
+if (!ultronUrl.startsWith("http://") && !ultronUrl.startsWith("https://")) {
+    ultronUrl = "https://" + ultronUrl
+}
+def ultronHost = java.net.URI.create(ultronUrl).getHost()
+
+def keystorePath = System.getenv("ULTRON_KEYSTORE_PATH")
+def keystorePass = System.getenv("ULTRON_KEYSTORE_PASS") ?: "ultron1234"
+def keyAliasName = System.getenv("ULTRON_KEY_ALIAS") ?: "ultron"
+def keyAliasPass = System.getenv("ULTRON_KEY_PASS") ?: keystorePass
+
+android {
+    namespace 'com.ultron.assistant'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.ultron.assistant"
+        minSdk 23
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+
+        manifestPlaceholders = [
+            ultronUrl            : ultronUrl,
+            ultronHost           : ultronHost,
+            fileProviderAuthority: "com.ultron.assistant.fileprovider"
+        ]
+
+        resValue "string", "asset_statements", """[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"web","site":"https://${ultronHost}"}}]"""
+    }
+
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword keystorePass
+                keyAlias keyAliasName
+                keyPassword keyAliasPass
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix ""
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (keystorePath) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.browser:browser:1.8.0'
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+}

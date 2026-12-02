@@ -1,0 +1,105 @@
+name: Build ULTRON Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: "Your deployed Vercel HTTPS URL (e.g. https://ultron-app.vercel.app)"
+        required: false
+        type: string
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve ULTRON URL
+        id: url
+        shell: bash
+        run: |
+          TARGET_URL="${{ inputs.app_url }}"
+          if [ -z "$TARGET_URL" ]; then
+            TARGET_URL="${{ vars.ULTRON_APP_URL }}"
+          fi
+          if [ -z "$TARGET_URL" ]; then
+            echo "::error::Provide your deployed Vercel URL via the app_url input (or set repository variable ULTRON_APP_URL)."
+            exit 1
+          fi
+          TARGET_URL="${TARGET_URL%/}"
+          echo "app_url=$TARGET_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Prepare signing keystore
+        id: sign
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ULTRON_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ULTRON_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.ULTRON_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ULTRON_KEY_PASS }}
+        run: |
+          KS_PATH="${{ github.workspace }}/android/ultron-release.jks"
+          KS_PASS="${KEYSTORE_PASS:-ultron123456}"
+          ALIAS="${KEY_ALIAS:-ultron}"
+          K_PASS="${KEY_PASS:-$KS_PASS}"
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$KS_PATH"
+          else
+            keytool -genkeypair -v \
+              -keystore "$KS_PATH" \
+              -alias "$ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$K_PASS" \
+              -dname "CN=ULTRON, O=Personal AI, C=IN"
+          fi
+
+          SHA256=$(keytool -list -v -keystore "$KS_PATH" -alias "$ALIAS" -storepass "$KS_PASS" | awk '/SHA256:/ {print $2}')
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "ULTRON_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          echo "ULTRON_KEYSTORE_PASS=$KS_PASS" >> "$GITHUB_ENV"
+          echo "ULTRON_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+          echo "ULTRON_KEY_PASS=$K_PASS" >> "$GITHUB_ENV"
+
+          {
+            echo "## ULTRON Android APK Build"
+            echo "- **Target URL:** \`${{ steps.url.outputs.app_url }}\`"
+            echo "- **Release SHA-256 Fingerprint (for fullscreen TWA):**"
+            echo "\`\`\`text"
+            echo "$SHA256"
+            echo "\`\`\`"
+            echo "Paste this SHA-256 into Vercel Environment Variables as \`ANDROID_SHA256_FINGERPRINT\` to hide the Chrome address bar completely."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build Debug & Release APKs
+        shell: bash
+        run: |
+          gradle -p android assembleDebug assembleRelease -PULTRON_APP_URL="${{ steps.url.outputs.app_url }}" --no-daemon
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/ultron-debug.apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist-apk/ultron-release.apk
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ultron-android-apk
+          path: |
+            dist-apk/ultron-debug.apk
+            dist-apk/ultron-release.apk
+          retention-days: 30
