@@ -226,10 +226,81 @@ class UltronAudioPlayer {
     } catch (err) {
       if (abort.signal.aborted) return;
       const msg = err instanceof Error ? err.message : "Voice playback failed";
-      callbacks?.onError?.(msg);
+      const usedFallback = await this.speakWithBrowserFallback(
+        text,
+        abort.signal
+      );
+      if (usedFallback) {
+        callbacks?.onError?.(`${msg} (Playing device voice fallback for now.)`);
+      } else {
+        callbacks?.onError?.(msg);
+      }
       this.onStateCb?.(false);
       this.stopVisualizerLoop();
     }
+  }
+
+  private speakWithBrowserFallback(
+    text: string,
+    signal: AbortSignal
+  ): Promise<boolean> {
+    if (
+      typeof window === "undefined" ||
+      !("speechSynthesis" in window) ||
+      signal.aborted
+    ) {
+      return Promise.resolve(false);
+    }
+
+    return new Promise((resolve) => {
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        const voices = window.speechSynthesis.getVoices();
+        const preferred =
+          voices.find((v) => /en[-_]?in/i.test(v.lang)) ||
+          voices.find((v) => /en/i.test(v.lang));
+        if (preferred) utterance.voice = preferred;
+        utterance.rate = 1.0;
+        utterance.pitch = 0.85;
+
+        let animRaf: number | null = null;
+        const animateFallback = () => {
+          if (signal.aborted) return;
+          const t = performance.now() * 0.01;
+          const energy = 0.35 + 0.28 * Math.abs(Math.sin(t));
+          this.onMetricsCb?.({
+            energy,
+            bands: Array.from({ length: 32 }, (_, i) =>
+              Math.max(0.1, energy * (0.55 + 0.45 * Math.sin(t * 1.3 + i * 0.5)))
+            ),
+          });
+          animRaf = requestAnimationFrame(animateFallback);
+        };
+
+        const cleanup = (ok: boolean) => {
+          if (animRaf !== null) cancelAnimationFrame(animRaf);
+          this.onMetricsCb?.({ energy: 0, bands: new Array(32).fill(0) });
+          this.onStateCb?.(false);
+          resolve(ok);
+        };
+
+        utterance.onstart = () => {
+          this.onStateCb?.(true);
+          animRaf = requestAnimationFrame(animateFallback);
+        };
+        utterance.onend = () => cleanup(true);
+        utterance.onerror = () => cleanup(false);
+
+        if (signal.aborted) {
+          cleanup(false);
+          return;
+        }
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        resolve(false);
+      }
+    });
   }
 
   private async playBlob(blob: Blob, signal: AbortSignal): Promise<void> {
