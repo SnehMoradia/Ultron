@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       app_url:
-        description: "Your deployed Vercel HTTPS URL (e.g. https://ultron-app.vercel.app)"
+        description: "Your deployed Vercel HTTPS URL"
         required: false
+        default: "https://ultron-my-ai.vercel.app"
         type: string
 
 jobs:
