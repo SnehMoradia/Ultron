@@ -31,7 +31,7 @@ android {
             fileProviderAuthority: "com.ultron.assistant.fileprovider"
         ]
 
-        resValue "string", "asset_statements", """[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"web","site":"https://${ultronHost}"}}]"""
+        resValue "string", "asset_statements", """[{&quot;relation&quot;:[&quot;delegate_permission/common.handle_all_urls&quot;],&quot;target&quot;:{&quot;namespace&quot;:&quot;web&quot;,&quot;site&quot;:&quot;https://${ultronHost}&quot;}}]"""
     }
 
     signingConfigs {
