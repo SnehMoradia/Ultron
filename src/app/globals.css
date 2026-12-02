@@ -1,26 +1,98 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #030306;
+  --foreground: #f4f6fb;
+  --ultron-red: #ff3046;
+  --ultron-cyan: #00e5ff;
+  --ultron-panel: rgba(12, 13, 20, 0.78);
+  --ultron-border: rgba(255, 48, 70, 0.25);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
+  --font-sans: var(--font-space-grotesk);
+  --font-display: var(--font-orbitron);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html,
+body {
+  background-color: #030306;
+  color: #f4f6fb;
+  min-height: 100%;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-image:
+    radial-gradient(circle at 50% 22%, rgba(255, 48, 70, 0.14), transparent 52%),
+    radial-gradient(circle at 82% 12%, rgba(0, 229, 255, 0.08), transparent 40%),
+    radial-gradient(circle at 18% 78%, rgba(0, 229, 255, 0.06), transparent 45%),
+    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+  background-attachment: fixed;
+}
+
+.hud-panel {
+  background: linear-gradient(
+    180deg,
+    rgba(16, 17, 25, 0.88) 0%,
+    rgba(7, 8, 13, 0.92) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 0 0 1px rgba(255, 48, 70, 0.08) inset,
+    0 20px 50px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(18px);
+}
+
+.hud-glow-red {
+  box-shadow:
+    0 0 24px rgba(255, 48, 70, 0.35),
+    0 0 60px rgba(255, 48, 70, 0.15);
+}
+
+.hud-glow-cyan {
+  box-shadow:
+    0 0 20px rgba(0, 229, 255, 0.25),
+    0 0 48px rgba(0, 229, 255, 0.1);
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+}
+
+.animate-pulse-ring {
+  animation: pulse-ring 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.02);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 48, 70, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 229, 255, 0.5);
 }
