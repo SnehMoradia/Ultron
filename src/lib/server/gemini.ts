@@ -33,6 +33,10 @@ import {
   hasYoutubeReadScope,
   type GoogleSessionData,
 } from "./google-auth";
+import {
+  fetchLiveWebFallback,
+  fetchWatchlistMarketSnapshot,
+} from "./live-intel";
 import { upsertMemories } from "./memory-store";
 
 if (typeof window !== "undefined") {
@@ -271,11 +275,16 @@ async function runGroundedSearchText(query: string): Promise<{
       text: response.text || "No search results found.",
       sources: extractGroundingSources(response),
     };
-  } catch (err) {
+  } catch {
+    const fallback = await fetchLiveWebFallback(query);
+    if (fallback.summaryText) {
+      return {
+        text: `Live web/news snippets retrieved:\n${fallback.summaryText}\n\nSynthesize these snippets cleanly for Boss. If they don't fully answer the query, combine them with your existing knowledge and be transparent if live verification is partial.`,
+        sources: fallback.sources,
+      };
+    }
     return {
-      text: `Live Google Search grounding could not complete (${formatGeminiError(
-        err
-      )}). Let Boss know you cannot verify live web data without search quota/billing enabled.`,
+      text: `Live search returned no matching web/news results for "${query}". Answer Boss directly using your own knowledge if you know what "${query}" is; if it is a private or brand-new entity you aren't sure about, state that honestly and ask Boss for context without blaming a quota error.`,
       sources: [],
     };
   }
@@ -944,7 +953,7 @@ Format the response cleanly with two sections separated by exact headers:
 (short paragraph for voice playback ending with "${INVESTMENT_DISCLAIMER}")`;
 
   let marketResponse;
-  let searchFallbackNote = "";
+  let fallbackSources: GroundedSource[] = [];
   try {
     marketResponse = await generateWithFallback(ai, {
       contents: briefPrompt,
@@ -953,25 +962,45 @@ Format the response cleanly with two sections separated by exact headers:
         temperature: 0.3,
       },
     });
-  } catch (err) {
-    searchFallbackNote = `Note: Live Google Search grounding was unavailable on the current Gemini quota tier (${formatGeminiError(
-      err
-    )}). Showing schedule, YouTube pulse, and watchlist overview without live web search.\n\n`;
+  } catch {
+    const snapshot = await fetchWatchlistMarketSnapshot(tickers);
+    fallbackSources = snapshot.sources;
     marketResponse = await generateWithFallback(ai, {
       contents: `Today is ${params.localNowIso} (${params.timeZone}).
-Live web search is temporarily unavailable, so do NOT invent live prices or today's headlines. Instead, give Boss a concise pre-market checklist & sector watch notes for their watchlist (${tickers.join(
-        ", "
-      )}), plus the ### SPOKEN SCRIPT covering Calendar (${
-        calendarConnected ? `${calendarEvents.length} events` : "not connected"
-      }) and YouTube (${
-        youtubeChannel
-          ? `${youtubeChannel.subscriberCount} subscribers`
-          : "not connected"
-      }).
-End BOTH sections with "${INVESTMENT_DISCLAIMER}".
-Use exact headers:
+Using ONLY the live market quotes & Google News headlines below (do NOT invent any prices or events beyond what is provided), compile Boss's Morning Brief.
+
+LIVE WATCHLIST QUOTES & NEWS:
+${snapshot.snapshotText}
+
+CALENDAR TODAY:
+${
+  calendarConnected
+    ? `${calendarEvents.length} events: ${
+        calendarEvents
+          .slice(0, 5)
+          .map((e) => `${e.summary} at ${e.start}`)
+          .join(", ") || "clear schedule"
+      }`
+    : "Google Calendar not connected"
+}
+
+YOUTUBE PULSE:
+${
+  youtubeChannel
+    ? `${youtubeChannel.title}: ${youtubeChannel.subscriberCount} subscribers, ${youtubeChannel.viewCount} views${
+        latestVideo
+          ? `, latest video "${latestVideo.title}" has ${latestVideo.viewCount} views`
+          : ""
+      }`
+    : "YouTube not connected"
+}
+
+Format cleanly with exact headers:
 ### MARKET BRIEF
-### SPOKEN SCRIPT`,
+(2 crisp bullets per ticker using the live price + news above, ending with "${INVESTMENT_DISCLAIMER}")
+
+### SPOKEN SCRIPT
+(short 35-second confident ULTRON briefing for Boss covering calendar, YouTube, and watchlist highlights, ending with "${INVESTMENT_DISCLAIMER}")`,
       config: {
         temperature: 0.3,
       },
@@ -979,7 +1008,9 @@ Use exact headers:
   }
 
   const rawText = marketResponse.text?.trim() || "";
-  const sources = extractGroundingSources(marketResponse);
+  const groundingSources = extractGroundingSources(marketResponse);
+  const sources =
+    groundingSources.length > 0 ? groundingSources : fallbackSources;
 
   let marketBrief = rawText;
   let spokenScript = "";
@@ -994,10 +1025,6 @@ Use exact headers:
         ? `, and ${youtubeChannel.title} stands at ${youtubeChannel.subscriberCount.toLocaleString()} subscribers`
         : ""
     }. Your watchlist brief is ready on screen. ${INVESTMENT_DISCLAIMER}.`;
-  }
-
-  if (searchFallbackNote) {
-    marketBrief = `${searchFallbackNote}${marketBrief}`;
   }
 
   if (!marketBrief.toLowerCase().includes("not investment advice")) {
