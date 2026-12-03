@@ -33,6 +33,7 @@ export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
       action?: "add" | "sync" | "watchlist";
+      force?: boolean;
       category?: MemoryCategory;
       content?: string;
       pinned?: boolean;
@@ -49,9 +50,16 @@ export async function POST(request: Request) {
 
     if (body.action === "sync" && body.store) {
       const existing = await readStore();
-      if (existing.memories.length === 0 && body.store.memories?.length) {
+      const allowEphemeralSync =
+        getStorageMode() === "ephemeral" &&
+        Boolean(body.force) &&
+        Array.isArray(body.store.memories);
+      if (
+        allowEphemeralSync ||
+        (existing.memories.length === 0 && body.store.memories?.length)
+      ) {
         const saved = await writeStore({
-          memories: body.store.memories,
+          memories: body.store.memories || [],
           watchlist: body.store.watchlist?.length
             ? body.store.watchlist
             : existing.watchlist,
@@ -116,6 +124,8 @@ export async function PATCH(request: Request) {
       category?: MemoryCategory;
       content?: string;
       pinned?: boolean;
+      clientMemories?: MemoryItem[];
+      clientWatchlist?: string[];
     };
 
     if (!body.id) {
@@ -125,17 +135,26 @@ export async function PATCH(request: Request) {
       );
     }
 
-    const updated = await updateMemoryById(body.id, {
-      category: body.category,
-      content: body.content,
-      pinned: body.pinned,
-    });
+    const clientFallback =
+      body.clientMemories || body.clientWatchlist
+        ? { memories: body.clientMemories, watchlist: body.clientWatchlist }
+        : undefined;
+
+    const updated = await updateMemoryById(
+      body.id,
+      {
+        category: body.category,
+        content: body.content,
+        pinned: body.pinned,
+      },
+      clientFallback
+    );
 
     if (!updated) {
       return NextResponse.json({ error: "Memory not found." }, { status: 404 });
     }
 
-    const store = await readStore();
+    const store = await readStore(clientFallback);
     return NextResponse.json({
       updated,
       ...store,
@@ -161,8 +180,17 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const deleted = await deleteMemoryById(id);
-    const store = await readStore();
+    const body = (await request.json().catch(() => ({}))) as {
+      clientMemories?: MemoryItem[];
+      clientWatchlist?: string[];
+    };
+    const clientFallback =
+      body.clientMemories || body.clientWatchlist
+        ? { memories: body.clientMemories, watchlist: body.clientWatchlist }
+        : undefined;
+
+    const deleted = await deleteMemoryById(id, clientFallback);
+    const store = await readStore(clientFallback);
 
     return NextResponse.json({
       deleted,

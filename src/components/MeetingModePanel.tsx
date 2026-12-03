@@ -128,7 +128,10 @@ export function MeetingModePanel({
         />
         <button
           type="button"
-          disabled={summarizing || (!transcript.trim() && !notes.trim())}
+          disabled={
+            summarizing ||
+            (!transcript.trim() && !interim.trim() && !notes.trim())
+          }
           onClick={() => onSummarize(notes)}
           className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#ff3046] to-amber-500 px-4 py-2 text-xs font-semibold text-white shadow-lg hover:brightness-110 disabled:opacity-50 transition cursor-pointer shrink-0"
         >

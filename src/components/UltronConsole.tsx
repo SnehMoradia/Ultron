@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -8,6 +14,7 @@ import {
   Calendar,
   ChevronDown,
   Ear,
+  ExternalLink,
   Loader2,
   LogOut,
   Mic,
@@ -76,7 +83,6 @@ export function UltronConsole() {
   const [statusError, setStatusError] = useState<string | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
   const [meetingSummarizing, setMeetingSummarizing] = useState(false);
-  const [meetingDuration, setMeetingDuration] = useState(0);
   const [showGooglePanel, setShowGooglePanel] = useState(false);
 
   const [memories, setMemories] = useState<MemoryItem[]>([]);
@@ -87,7 +93,8 @@ export function UltronConsole() {
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const meetingStartRef = useRef<number>(0);
-  const hydratedRef = useRef(false);
+  const hasMountedRef = useRef(false);
+  const googleDropdownRef = useRef<HTMLDivElement | null>(null);
 
   const playUltronVoice = useCallback(
     async (text: string) => {
@@ -238,33 +245,68 @@ export function UltronConsole() {
     },
   });
 
-  // Initial hydration + Google OAuth status + pending calendar draft completion
+  // Close transient dropdown when Activity hides this route
+  useLayoutEffect(() => {
+    return () => {
+      setShowGooglePanel(false);
+    };
+  }, []);
+
+  // Close Google dropdown on outside click or Escape
   useEffect(() => {
-    if (hydratedRef.current) return;
-    hydratedRef.current = true;
+    if (!showGooglePanel) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        googleDropdownRef.current &&
+        !googleDropdownRef.current.contains(e.target as Node)
+      ) {
+        setShowGooglePanel(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowGooglePanel(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showGooglePanel]);
+
+  // Hydration on first mount + fresh sync whenever route becomes visible again
+  useEffect(() => {
+    let cancelled = false;
+    const isFirstMount = !hasMountedRef.current;
+    hasMountedRef.current = true;
 
     (async () => {
-      const localChat = loadLocalChat();
       const localStore = loadLocalStore();
+      let justConnectedGoogle = false;
 
-      const url = new URL(window.location.href);
-      const googleError = url.searchParams.get("google_error");
-      const googleConnectedParam = url.searchParams.get("google");
+      if (isFirstMount) {
+        const localChat = loadLocalChat();
+        const url = new URL(window.location.href);
+        const googleError = url.searchParams.get("google_error");
+        const googleConnectedParam = url.searchParams.get("google");
+        justConnectedGoogle = googleConnectedParam === "connected";
 
-      if (googleError || googleConnectedParam) {
-        url.searchParams.delete("google_error");
-        url.searchParams.delete("google");
-        window.history.replaceState({}, "", url.pathname);
-      }
+        if (googleError || googleConnectedParam) {
+          url.searchParams.delete("google_error");
+          url.searchParams.delete("google");
+          window.history.replaceState({}, "", url.pathname);
+        }
 
-      await Promise.resolve();
-      if (localChat.length > 0) {
-        setMessages(localChat);
-      }
-      setMemories(localStore.memories);
-      setWatchlist(localStore.watchlist);
-      if (googleError) {
-        setStatusError(googleError);
+        await Promise.resolve();
+        if (cancelled) return;
+        if (localChat.length > 0) {
+          setMessages(localChat);
+        }
+        setMemories(localStore.memories);
+        setWatchlist(localStore.watchlist);
+        if (googleError) {
+          setStatusError(googleError);
+        }
       }
 
       try {
@@ -273,6 +315,7 @@ export function UltronConsole() {
           fetch("/api/auth/google/status", { cache: "no-store" }),
           fetch("/api/memories", { cache: "no-store" }),
         ]);
+        if (cancelled) return;
 
         if (healthRes.ok) {
           setHealth((await healthRes.json()) as HealthStatus);
@@ -288,9 +331,27 @@ export function UltronConsole() {
           const memData = (await memRes.json()) as {
             memories: MemoryItem[];
             watchlist: string[];
+            storageMode: StorageMode;
             updatedAt: string;
           };
-          if (memData.memories.length > 0) {
+          const localIsNewerInEphemeral =
+            memData.storageMode === "ephemeral" &&
+            localStore.updatedAt &&
+            (!memData.updatedAt || localStore.updatedAt > memData.updatedAt);
+
+          if (localIsNewerInEphemeral) {
+            setMemories(localStore.memories);
+            setWatchlist(localStore.watchlist);
+            await fetch("/api/memories", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "sync",
+                force: true,
+                store: localStore,
+              }),
+            });
+          } else if (memData.memories.length > 0) {
             syncStoreState(
               memData.memories,
               memData.watchlist,
@@ -307,15 +368,16 @@ export function UltronConsole() {
               }),
             });
           } else {
-            syncStoreState(memData.memories, memData.watchlist, memData.updatedAt);
+            syncStoreState(
+              memData.memories,
+              memData.watchlist,
+              memData.updatedAt
+            );
           }
         }
 
         // Complete pending calendar event after incremental scope upgrade redirect
-        if (
-          googleConnectedParam === "connected" &&
-          latestAuth?.hasCalendarWrite
-        ) {
+        if (justConnectedGoogle && latestAuth?.hasCalendarWrite) {
           const pendingDraft = consumePendingCalendarDraft();
           if (pendingDraft) {
             const calRes = await fetch("/api/google/calendar", {
@@ -344,6 +406,14 @@ export function UltronConsole() {
                   event: created.event,
                 },
               });
+            } else {
+              const errData = (await calRes.json().catch(() => ({}))) as {
+                error?: string;
+              };
+              setStatusError(
+                errData.error ||
+                  "Connected Google, but could not finish creating your pending calendar event."
+              );
             }
           }
         }
@@ -351,6 +421,10 @@ export function UltronConsole() {
         // Non-blocking startup error
       }
     })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [appendMessage, syncStoreState]);
 
   useEffect(() => {
@@ -547,13 +621,12 @@ export function UltronConsole() {
     ultronAudio.stop();
     ultronAudio.playTone("wake");
     meetingStartRef.current = Date.now();
-    setMeetingDuration(0);
     voice.startMeetingCapture();
   };
 
   const handleEndAndSummarizeMeeting = async (notes: string) => {
     const durationSecs = Math.max(
-      meetingDuration,
+      0,
       Math.round((Date.now() - meetingStartRef.current) / 1000)
     );
     const fullTranscript = [voice.meetingTranscript, voice.meetingInterim]
@@ -751,7 +824,7 @@ export function UltronConsole() {
             </button>
 
             {/* Google Connection Button */}
-            <div className="relative">
+            <div ref={googleDropdownRef} className="relative">
               <button
                 type="button"
                 onClick={() => setShowGooglePanel((v) => !v)}
@@ -1159,6 +1232,25 @@ export function UltronConsole() {
                       ))}
                     </div>
                   )}
+
+                  {msg.sources &&
+                    msg.sources.length > 0 &&
+                    msg.actionCard?.type !== "morning_brief" && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {msg.sources.map((src) => (
+                          <a
+                            key={src.url}
+                            href={src.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[10px] text-zinc-300 hover:text-[#00e5ff] hover:border-[#00e5ff]/40 transition"
+                          >
+                            {src.title}
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </a>
+                        ))}
+                      </div>
+                    )}
 
                   {msg.actionCard && (
                     <ActionCardView

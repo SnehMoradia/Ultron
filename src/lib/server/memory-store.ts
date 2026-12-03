@@ -174,14 +174,26 @@ export async function writeStore(store: UltronStoreData): Promise<UltronStoreDat
 }
 
 function isSimilarContent(a: string, b: string): boolean {
-  const normA = a.toLowerCase().replace(/[^a-z0-9\s]/g, "").trim();
-  const normB = b.toLowerCase().replace(/[^a-z0-9\s]/g, "").trim();
+  const normA = a.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  const normB = b.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
   if (!normA || !normB) return false;
   if (normA === normB) return true;
   if (normA.length > 16 && normB.length > 16) {
-    return normA.includes(normB) || normB.includes(normA);
+    if (normA.includes(normB) || normB.includes(normA)) return true;
   }
-  return false;
+
+  const stop = new Set(["the", "and", "for", "that", "this", "with", "boss", "bosss", "is", "are", "to", "of", "in", "on", "my"]);
+  const tokensA = new Set(normA.split(" ").filter((t) => t.length >= 2 && !stop.has(t)));
+  const tokensB = new Set(normB.split(" ").filter((t) => t.length >= 2 && !stop.has(t)));
+  if (tokensA.size < 3 || tokensB.size < 3) return false;
+
+  let overlap = 0;
+  for (const t of tokensA) {
+    if (tokensB.has(t)) overlap += 1;
+  }
+  const minSize = Math.min(tokensA.size, tokensB.size);
+  const unionSize = tokensA.size + tokensB.size - overlap;
+  return overlap / minSize >= 0.75 || overlap / unionSize >= 0.65;
 }
 
 export async function upsertMemories(
@@ -253,9 +265,10 @@ export async function upsertMemories(
 
 export async function updateMemoryById(
   id: string,
-  patch: Partial<Pick<MemoryItem, "category" | "content" | "pinned">>
+  patch: Partial<Pick<MemoryItem, "category" | "content" | "pinned">>,
+  clientFallback?: Partial<UltronStoreData>
 ): Promise<MemoryItem | null> {
-  const store = await readStore();
+  const store = await readStore(clientFallback);
   const idx = store.memories.findIndex((m) => m.id === id);
   if (idx < 0) return null;
 
@@ -272,8 +285,11 @@ export async function updateMemoryById(
   return updated;
 }
 
-export async function deleteMemoryById(id: string): Promise<boolean> {
-  const store = await readStore();
+export async function deleteMemoryById(
+  id: string,
+  clientFallback?: Partial<UltronStoreData>
+): Promise<boolean> {
+  const store = await readStore(clientFallback);
   const next = store.memories.filter((m) => m.id !== id);
   if (next.length === store.memories.length) return false;
   store.memories = next;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -87,10 +87,18 @@ export default function MemoryPage() {
     []
   );
 
+  useLayoutEffect(() => {
+    return () => {
+      setEditingId(null);
+    };
+  }, []);
+
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       const local = loadLocalStore();
       await Promise.resolve();
+      if (cancelled) return;
       setMemories(local.memories);
       setWatchlist(local.watchlist);
 
@@ -102,14 +110,27 @@ export default function MemoryPage() {
           storageMode: StorageMode;
           updatedAt: string;
         };
+        if (cancelled) return;
         if (res.ok) {
-          if (data.memories.length === 0 && local.memories.length > 0) {
+          const localIsNewerInEphemeral =
+            data.storageMode === "ephemeral" &&
+            local.updatedAt &&
+            (!data.updatedAt || local.updatedAt > data.updatedAt);
+
+          if (
+            localIsNewerInEphemeral ||
+            (data.memories.length === 0 && local.memories.length > 0)
+          ) {
             const syncRes = await fetch("/api/memories", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "sync", store: local }),
+              body: JSON.stringify({
+                action: "sync",
+                force: Boolean(localIsNewerInEphemeral),
+                store: local,
+              }),
             });
-            if (syncRes.ok) {
+            if (syncRes.ok && !cancelled) {
               const synced = (await syncRes.json()) as typeof data;
               applyStore(
                 synced.memories,
@@ -129,13 +150,19 @@ export default function MemoryPage() {
           );
         }
       } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "Failed to load memories."
-        );
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load memories."
+          );
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [applyStore]);
 
   const handleAddMemory = async (e: React.FormEvent) => {
@@ -199,6 +226,8 @@ export default function MemoryPage() {
           category: editCategory,
           content: editContent.trim(),
           pinned: editPinned,
+          clientMemories: memories,
+          clientWatchlist: watchlist,
         }),
       });
       const data = (await res.json()) as {
@@ -245,6 +274,11 @@ export default function MemoryPage() {
     try {
       await fetch(`/api/memories?id=${encodeURIComponent(id)}`, {
         method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientMemories: memories,
+          clientWatchlist: watchlist,
+        }),
       });
     } catch {
       // Optimistic local state already updated

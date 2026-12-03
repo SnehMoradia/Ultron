@@ -24,7 +24,7 @@ import {
 } from "@/lib/types";
 import {
   createCalendarEvent,
-  fetchTodaysCalendarEvents,
+  fetchCalendarEvents,
   fetchYouTubeDashboard,
 } from "./google-apis";
 import {
@@ -162,10 +162,21 @@ const ULTRON_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "get_todays_calendar",
     description:
-      "Reads Boss's Google Calendar meetings and events scheduled for today.",
+      "Reads Boss's Google Calendar meetings and events for today, a specific date (like tomorrow / 'kal'), or a multi-day range.",
     parameters: {
       type: Type.OBJECT,
-      properties: {},
+      properties: {
+        dateIso: {
+          type: Type.STRING,
+          description:
+            "Optional YYYY-MM-DD start date in Boss's local timezone (defaults to today). Set for queries like tomorrow ('kal') or a specific date.",
+        },
+        days: {
+          type: Type.NUMBER,
+          description:
+            "Optional number of days to inspect (1-7, defaults to 1).",
+        },
+      },
     },
   },
   {
@@ -378,6 +389,43 @@ ${JSON.stringify(context, null, 2)}`,
   };
 }
 
+function ensureValidEventRange(
+  startIsoRaw: string,
+  endIsoRaw: string
+): { startIso: string; endIso: string } {
+  const startIso = startIsoRaw.trim();
+  const startDate = new Date(startIso);
+  if (Number.isNaN(startDate.getTime())) {
+    return { startIso, endIso: endIsoRaw.trim() };
+  }
+
+  const endDate = new Date(endIsoRaw.trim());
+  if (!Number.isNaN(endDate.getTime()) && endDate.getTime() > startDate.getTime()) {
+    return { startIso, endIso: endIsoRaw.trim() };
+  }
+
+  // Default to +30 minutes preserving the original timezone offset suffix if present
+  const offsetMatch = startIso.match(/([+-]\d{2}:\d{2}|Z)$/);
+  if (offsetMatch) {
+    const suffix = offsetMatch[1];
+    const offsetMinutes =
+      suffix === "Z"
+        ? 0
+        : (suffix[0] === "-" ? -1 : 1) *
+          (Number(suffix.slice(1, 3)) * 60 + Number(suffix.slice(4, 6)));
+    const shifted = new Date(
+      startDate.getTime() + 30 * 60 * 1000 + offsetMinutes * 60 * 1000
+    );
+    const localIso = shifted.toISOString().slice(0, 19);
+    return { startIso, endIso: `${localIso}${suffix}` };
+  }
+
+  return {
+    startIso,
+    endIso: new Date(startDate.getTime() + 30 * 60 * 1000).toISOString(),
+  };
+}
+
 export async function runUltronChat(params: {
   message: string;
   history: Array<{ role: "user" | "ultron"; text: string }>;
@@ -408,6 +456,19 @@ export async function runUltronChat(params: {
       )}, YouTube read: ${hasYoutubeReadScope(params.googleSession.scopes)}).`
     : "Google account is NOT connected yet.";
 
+  let weekdayLabel = "";
+  try {
+    weekdayLabel = new Intl.DateTimeFormat("en-US", {
+      timeZone: params.timeZone,
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    }).format(new Date(params.localNowIso));
+  } catch {
+    weekdayLabel = params.localNowIso.slice(0, 10);
+  }
+
   const systemInstruction = `You are ULTRON, Boss's hyper-intelligent personal voice AI assistant.
 PERSONALITY:
 - Confident, razor-sharp, charismatic, slightly dramatic cybernetic edge, fiercely loyal.
@@ -420,6 +481,7 @@ PERSONALITY:
 
 CURRENT CONTEXT:
 - Local Timezone: ${params.timeZone}
+- Today: ${weekdayLabel}
 - Current Local Date & Time: ${params.localNowIso}
 - Stock Watchlist: ${params.watchlist.join(", ") || "None set"}
 - Google Integration: ${googleStateNote}
@@ -479,16 +541,20 @@ ${formatMemoriesForPrompt(relevantMemories)}`;
           if (!params.googleSession) {
             actionCard = {
               type: "google_auth_prompt",
-              message: "Connect Google to read today's Calendar events.",
+              message: "Connect Google to read your Calendar events.",
             };
             toolResult = {
               error: "GOOGLE_NOT_CONNECTED",
               message: "Boss has not connected Google yet.",
             };
           } else {
-            const cal = await fetchTodaysCalendarEvents(
+            const cal = await fetchCalendarEvents(
               params.googleSession.accessToken,
-              params.timeZone
+              params.timeZone,
+              {
+                dateIso: typeof args.dateIso === "string" ? args.dateIso : undefined,
+                days: typeof args.days === "number" ? args.days : undefined,
+              }
             );
             actionCard = {
               type: "calendar_list",
@@ -501,10 +567,14 @@ ${formatMemoriesForPrompt(relevantMemories)}`;
             };
           }
         } else if (fnName === "create_calendar_event") {
+          const range = ensureValidEventRange(
+            String(args.startIso || ""),
+            String(args.endIso || "")
+          );
           const draft: CalendarDraftEvent = {
             summary: String(args.summary || "Meeting"),
-            startIso: String(args.startIso || ""),
-            endIso: String(args.endIso || ""),
+            startIso: range.startIso,
+            endIso: range.endIso,
             timeZone: params.timeZone,
             description: args.description ? String(args.description) : undefined,
             location: args.location ? String(args.location) : undefined,
@@ -559,7 +629,8 @@ ${formatMemoriesForPrompt(relevantMemories)}`;
             const yt = await fetchYouTubeDashboard(
               params.googleSession.accessToken
             );
-            if (args.includeAiSuggestions && yt.channel) {
+            const shouldSuggest = args.includeAiSuggestions !== false;
+            if (shouldSuggest && yt.channel) {
               const suggestions = await generateYouTubeSuggestions(
                 yt,
                 params.memories
@@ -662,16 +733,17 @@ ${formatMemoriesForPrompt(relevantMemories)}`;
     /^(hi+|hii+|hello+|hey+|yo+|sup|ok+|okay|thanks|thank you|gm|gn|namaste|kya haal)\W*$/i.test(
       params.message.trim()
     );
-  if (
-    savedMemories.length === 0 &&
+  const shouldAutoExtract =
     params.message.trim().length >= 16 &&
-    !isTrivialGreeting
-  ) {
+    !isTrivialGreeting &&
+    (savedMemories.length === 0 || params.message.trim().length >= 50);
+
+  if (shouldAutoExtract) {
     try {
       const autoSaved = await extractMemoriesFromTurn(
         params.message,
         replyText,
-        params.memories,
+        [...savedMemories, ...params.memories],
         params.clientFallback
       );
       for (const item of autoSaved) {
@@ -710,6 +782,7 @@ export async function extractMemoriesFromTurn(
     contents: `Extract any durable personal facts about Boss worth remembering from this conversation turn (name, job, location, goals, preferences, people/relationships, tasks/deadlines, or stock watchlist symbols).
 Rules:
 - Only extract clear, lasting facts stated or implied by Boss (NOT assistant speculation, NOT transient greetings).
+- Do NOT extract one-off lookups (like checking weather, stock prices, or news) or one-off calendar scheduling requests unless Boss explicitly asks you to remember or track them.
 - Do NOT repeat facts already present in Existing Memories unless updating/refining them.
 - Return empty array [] if nothing worth saving was shared.
 
@@ -887,7 +960,7 @@ export async function generateMorningBrief(params: {
   if (params.googleSession && hasCalendarReadScope(params.googleSession.scopes)) {
     calendarConnected = true;
     try {
-      const cal = await fetchTodaysCalendarEvents(
+      const cal = await fetchCalendarEvents(
         params.googleSession.accessToken,
         params.timeZone
       );

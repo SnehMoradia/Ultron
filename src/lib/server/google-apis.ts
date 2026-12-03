@@ -28,7 +28,8 @@ function getTimeZoneOffsetString(timeZone: string, date: Date): string {
 
 export function getDayBoundsInTimeZone(
   timeZone: string,
-  date = new Date()
+  date = new Date(),
+  options?: { dateIso?: string; days?: number }
 ): { timeMin: string; timeMax: string; dateLabel: string } {
   let validTz = "Asia/Kolkata";
   try {
@@ -38,33 +39,60 @@ export function getDayBoundsInTimeZone(
     validTz = "UTC";
   }
 
-  const ymd = new Intl.DateTimeFormat("en-CA", {
-    timeZone: validTz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
+  const startYmd =
+    options?.dateIso && /^\d{4}-\d{2}-\d{2}$/.test(options.dateIso.trim())
+      ? options.dateIso.trim()
+      : new Intl.DateTimeFormat("en-CA", {
+          timeZone: validTz,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).format(date);
 
-  const offset = getTimeZoneOffsetString(validTz, date);
-  const dateLabel = new Intl.DateTimeFormat("en-IN", {
+  const days = Math.min(7, Math.max(1, Math.round(options?.days || 1)));
+  const anchorStart = new Date(`${startYmd}T12:00:00Z`);
+  const anchorEnd = new Date(
+    anchorStart.getTime() + (days - 1) * 24 * 60 * 60 * 1000
+  );
+  const endYmd = anchorEnd.toISOString().slice(0, 10);
+
+  const startOffset = getTimeZoneOffsetString(validTz, anchorStart);
+  const endOffset = getTimeZoneOffsetString(validTz, anchorEnd);
+
+  const startFmt = new Intl.DateTimeFormat("en-IN", {
     timeZone: validTz,
     weekday: "short",
     month: "short",
     day: "numeric",
-  }).format(date);
+  }).format(anchorStart);
+
+  const dateLabel =
+    days > 1
+      ? `${startFmt} – ${new Intl.DateTimeFormat("en-IN", {
+          timeZone: validTz,
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+        }).format(anchorEnd)}`
+      : startFmt;
 
   return {
-    timeMin: `${ymd}T00:00:00${offset}`,
-    timeMax: `${ymd}T23:59:59${offset}`,
+    timeMin: `${startYmd}T00:00:00${startOffset}`,
+    timeMax: `${endYmd}T23:59:59${endOffset}`,
     dateLabel,
   };
 }
 
-export async function fetchTodaysCalendarEvents(
+export async function fetchCalendarEvents(
   accessToken: string,
-  timeZone = "Asia/Kolkata"
+  timeZone = "Asia/Kolkata",
+  options?: { dateIso?: string; days?: number }
 ): Promise<{ events: CalendarEventItem[]; dateLabel: string }> {
-  const { timeMin, timeMax, dateLabel } = getDayBoundsInTimeZone(timeZone);
+  const { timeMin, timeMax, dateLabel } = getDayBoundsInTimeZone(
+    timeZone,
+    new Date(),
+    options
+  );
   const params = new URLSearchParams({
     singleEvents: "true",
     orderBy: "startTime",
@@ -112,6 +140,13 @@ export async function fetchTodaysCalendarEvents(
   }));
 
   return { events, dateLabel };
+}
+
+export async function fetchTodaysCalendarEvents(
+  accessToken: string,
+  timeZone = "Asia/Kolkata"
+): Promise<{ events: CalendarEventItem[]; dateLabel: string }> {
+  return fetchCalendarEvents(accessToken, timeZone);
 }
 
 export async function createCalendarEvent(
@@ -339,15 +374,18 @@ export async function fetchYouTubeDashboard(
         };
       })
       .filter((c) => Boolean(c.text));
-  } else if (videos[0]) {
-    // Fallback to latest video's comments if channel-wide thread query is unsupported
-    const fallbackRes = await fetch(
-      `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&videoId=${encodeURIComponent(
-        videos[0].id
-      )}&order=relevance&maxResults=10&textFormat=plainText`,
-      { headers, cache: "no-store" }
-    );
-    if (fallbackRes.ok) {
+  }
+
+  if (comments.length === 0 && videos.length > 0) {
+    // Fallback across recent videos if channel-wide thread query fails or returns empty
+    for (const vid of videos.slice(0, 3)) {
+      const fallbackRes = await fetch(
+        `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&videoId=${encodeURIComponent(
+          vid.id
+        )}&order=relevance&maxResults=10&textFormat=plainText`,
+        { headers, cache: "no-store" }
+      );
+      if (!fallbackRes.ok) continue;
       const fbJson = (await fallbackRes.json()) as {
         items?: Array<{
           id: string;
@@ -366,14 +404,14 @@ export async function fetchYouTubeDashboard(
           };
         }>;
       };
-      comments = (fbJson.items || [])
+      const items = (fbJson.items || [])
         .map((item) => {
           const top = item.snippet?.topLevelComment;
           return {
             id: top?.id || item.id,
             threadId: item.id,
-            videoId: videos[0].id,
-            videoTitle: videos[0].title,
+            videoId: vid.id,
+            videoTitle: vid.title,
             authorName: top?.snippet?.authorDisplayName || "Viewer",
             authorAvatar: top?.snippet?.authorProfileImageUrl,
             text: top?.snippet?.textDisplay || "",
@@ -382,7 +420,10 @@ export async function fetchYouTubeDashboard(
           };
         })
         .filter((c) => Boolean(c.text));
+      comments.push(...items);
+      if (comments.length >= 6) break;
     }
+    comments = comments.slice(0, 10);
   }
 
   return {

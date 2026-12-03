@@ -51,7 +51,7 @@ type VoiceMode = "idle" | "wake_armed" | "command" | "meeting";
 export type VoiceLang = "en-IN" | "hi-IN" | "en-US";
 
 const WAKE_PHRASE_REGEX =
-  /\b(?:hey|hi|ok|okay|yo)\s*(?:ultron|altron|electron|ultorn|ultran)\b|\bultron\b/i;
+  /\b(?:hey|hi|ok|okay|yo)\s*(?:ultron|altron|electron|ultorn|ultran)\b|\bultron\b|(?:हे|ए|ओके)?\s*(?:अल्ट्रॉन|अल्ट्रान|उल्ट्रॉन|उल्ट्रान)/i;
 
 function getSpeechConstructor(): (new () => BrowserSpeechRecognition) | null {
   if (typeof window === "undefined") return null;
@@ -90,9 +90,12 @@ export function useUltronVoice(options: {
   const isSpeakingRef = useRef(options.isSpeaking);
   const isBusyRef = useRef(options.isBusy);
   const meetingPausedRef = useRef(false);
+  const meetingInterimRef = useRef("");
   const langRef = useRef<VoiceLang>(lang);
   const lastCommandTextRef = useRef("");
   const wakeTriggeredInSessionRef = useRef(false);
+  const wakeSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingWakeAfterRef = useRef("");
   const startSessionRef = useRef<
     (targetMode: "wake_armed" | "command" | "meeting") => void
   >(() => {});
@@ -119,7 +122,15 @@ export function useUltronVoice(options: {
     meetingPausedRef.current = meetingPaused;
   }, [meetingPaused]);
 
+  const clearWakeTimer = useCallback(() => {
+    if (wakeSilenceTimerRef.current) {
+      clearTimeout(wakeSilenceTimerRef.current);
+      wakeSilenceTimerRef.current = null;
+    }
+  }, []);
+
   const stopRecognition = useCallback(() => {
+    clearWakeTimer();
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onresult = null;
@@ -131,7 +142,7 @@ export function useUltronVoice(options: {
       }
       recognitionRef.current = null;
     }
-  }, []);
+  }, [clearWakeTimer]);
 
   const startSession = useCallback(
     (targetMode: "wake_armed" | "command" | "meeting") => {
@@ -148,6 +159,7 @@ export function useUltronVoice(options: {
       setMode(targetMode);
       lastCommandTextRef.current = "";
       wakeTriggeredInSessionRef.current = false;
+      pendingWakeAfterRef.current = "";
 
       if (targetMode === "command") {
         setInterimText("");
@@ -157,6 +169,21 @@ export function useUltronVoice(options: {
       rec.lang = langRef.current;
       rec.interimResults = true;
       rec.continuous = targetMode === "wake_armed" || targetMode === "meeting";
+
+      const triggerWakeAction = (afterWake: string) => {
+        if (wakeTriggeredInSessionRef.current) return;
+        clearWakeTimer();
+        wakeTriggeredInSessionRef.current = true;
+        callbacksRef.current.onWakeDetected();
+        if (afterWake.length >= 2) {
+          stopRecognition();
+          modeRef.current = "idle";
+          setMode("idle");
+          callbacksRef.current.onCommandFinal(afterWake);
+        } else {
+          startSessionRef.current("command");
+        }
+      };
 
       rec.onresult = (event: SpeechRecognitionEvent) => {
         if (modeRef.current === "meeting") {
@@ -177,7 +204,9 @@ export function useUltronVoice(options: {
               prev ? `${prev.trim()} ${addedFinal.trim()}` : addedFinal.trim()
             );
           }
-          setMeetingInterim(currentInterim.trim());
+          const trimmedInterim = currentInterim.trim();
+          meetingInterimRef.current = trimmedInterim;
+          setMeetingInterim(trimmedInterim);
           return;
         }
 
@@ -217,32 +246,25 @@ export function useUltronVoice(options: {
             if (match && !wakeTriggeredInSessionRef.current) {
               const afterWake = txt
                 .slice((match.index || 0) + match[0].length)
-                .replace(/^[,.\s:-]+/, "")
+                .replace(/^[,.\s:;-]+/, "")
                 .trim();
 
-              if (afterWake.length >= 3 && res.isFinal) {
-                wakeTriggeredInSessionRef.current = true;
-                stopRecognition();
-                modeRef.current = "idle";
-                setMode("idle");
-                callbacksRef.current.onWakeDetected();
-                callbacksRef.current.onCommandFinal(afterWake);
+              if (res.isFinal) {
+                triggerWakeAction(afterWake);
                 return;
               }
 
-              if (afterWake.length === 0 || res.isFinal) {
-                wakeTriggeredInSessionRef.current = true;
-                callbacksRef.current.onWakeDetected();
-                if (afterWake.length >= 3) {
-                  stopRecognition();
-                  modeRef.current = "idle";
-                  setMode("idle");
-                  callbacksRef.current.onCommandFinal(afterWake);
-                } else {
-                  startSessionRef.current("command");
+              // Wait briefly on interim so "Hey Ultron <command>" in one breath is not cut off mid-sentence
+              pendingWakeAfterRef.current = afterWake;
+              clearWakeTimer();
+              wakeSilenceTimerRef.current = setTimeout(() => {
+                if (
+                  modeRef.current === "wake_armed" &&
+                  !wakeTriggeredInSessionRef.current
+                ) {
+                  triggerWakeAction(pendingWakeAfterRef.current);
                 }
-                return;
-              }
+              }, 950);
             }
           }
         }
@@ -267,6 +289,7 @@ export function useUltronVoice(options: {
       };
 
       rec.onend = () => {
+        clearWakeTimer();
         if (modeRef.current === "command") {
           const fallback = lastCommandTextRef.current.trim();
           lastCommandTextRef.current = "";
@@ -312,12 +335,22 @@ export function useUltronVoice(options: {
           }, 300);
         }
 
-        if (modeRef.current === "meeting" && !meetingPausedRef.current) {
-          setTimeout(() => {
-            if (modeRef.current === "meeting" && !meetingPausedRef.current) {
-              startSessionRef.current("meeting");
-            }
-          }, 250);
+        if (modeRef.current === "meeting") {
+          const leftover = meetingInterimRef.current.trim();
+          if (leftover) {
+            meetingInterimRef.current = "";
+            setMeetingInterim("");
+            setMeetingTranscript((prev) =>
+              prev ? `${prev.trim()} ${leftover}` : leftover
+            );
+          }
+          if (!meetingPausedRef.current) {
+            setTimeout(() => {
+              if (modeRef.current === "meeting" && !meetingPausedRef.current) {
+                startSessionRef.current("meeting");
+              }
+            }, 250);
+          }
         }
       };
 
@@ -325,10 +358,16 @@ export function useUltronVoice(options: {
       try {
         rec.start();
       } catch {
-        // Handle rapid restart edge cases quietly
+        if (targetMode === "wake_armed" || targetMode === "meeting") {
+          setTimeout(() => {
+            if (modeRef.current === targetMode) {
+              startSessionRef.current(targetMode);
+            }
+          }, 400);
+        }
       }
     },
-    [stopRecognition]
+    [clearWakeTimer, stopRecognition]
   );
 
   useEffect(() => {
@@ -410,6 +449,7 @@ export function useUltronVoice(options: {
 
   const startMeetingCapture = useCallback(() => {
     setMeetingTranscript("");
+    meetingInterimRef.current = "";
     setMeetingInterim("");
     setMeetingPaused(false);
     meetingPausedRef.current = false;
@@ -435,6 +475,7 @@ export function useUltronVoice(options: {
     setMode("idle");
     setMeetingPaused(false);
     meetingPausedRef.current = false;
+    meetingInterimRef.current = "";
     setMeetingInterim("");
   }, [stopRecognition]);
 

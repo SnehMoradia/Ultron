@@ -31,11 +31,19 @@ interface ActionCardViewProps {
   onCalendarCreated?: (summary: string, htmlLink?: string) => void;
 }
 
-function formatTime(iso: string, isAllDay?: boolean): string {
+function formatTime(iso: string, isAllDay?: boolean, includeDate = false): string {
   if (!iso) return "";
-  if (isAllDay) return "All day";
+  if (isAllDay) return includeDate ? iso : "All day";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
+  if (includeDate) {
+    return d.toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
@@ -47,6 +55,9 @@ export function ActionCardView({
   const [creatingEvent, setCreatingEvent] = useState(false);
   const [createdHtmlLink, setCreatedHtmlLink] = useState<string | null>(null);
   const [eventError, setEventError] = useState<string | null>(null);
+  const [draftSummary, setDraftSummary] = useState(
+    card.type === "calendar_draft" ? card.draft.summary : ""
+  );
 
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [postingReplyId, setPostingReplyId] = useState<string | null>(null);
@@ -177,6 +188,7 @@ export function ActionCardView({
   }
 
   if (card.type === "calendar_list") {
+    const isMultiDay = card.dateLabel.includes("–");
     return (
       <div className="mt-3 rounded-xl border border-[#00e5ff]/25 bg-black/50 p-3.5 space-y-2.5">
         <div className="flex items-center justify-between">
@@ -190,7 +202,7 @@ export function ActionCardView({
         </div>
         {card.events.length === 0 ? (
           <p className="text-xs text-zinc-400">
-            No meetings scheduled for today, Boss.
+            No meetings scheduled for {card.dateLabel || "today"}, Boss.
           </p>
         ) : (
           <ul className="space-y-1.5">
@@ -204,7 +216,7 @@ export function ActionCardView({
                     {ev.summary}
                   </p>
                   <p className="text-[11px] text-zinc-400">
-                    {formatTime(ev.start, ev.isAllDay)}
+                    {formatTime(ev.start, ev.isAllDay, isMultiDay)}
                     {ev.end && !ev.isAllDay ? ` – ${formatTime(ev.end)}` : ""}
                     {ev.location ? ` · ${ev.location}` : ""}
                   </p>
@@ -260,21 +272,42 @@ export function ActionCardView({
   }
 
   if (card.type === "calendar_draft") {
+    const editedDraft: CalendarDraftEvent = {
+      ...card.draft,
+      summary: draftSummary.trim() || card.draft.summary,
+    };
     return (
       <div className="mt-3 rounded-xl border border-[#ff3046]/35 bg-[#ff3046]/5 p-3.5 space-y-2.5">
         <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#ff3046]">
           <Calendar className="h-3.5 w-3.5" />
           <span>Calendar Draft Ready</span>
         </div>
-        <div className="text-xs space-y-1 text-zinc-200">
-          <p className="font-semibold">{card.draft.summary}</p>
+        <div className="text-xs space-y-1.5 text-zinc-200">
+          <input
+            type="text"
+            value={draftSummary}
+            disabled={Boolean(createdHtmlLink) || creatingEvent}
+            onChange={(e) => setDraftSummary(e.target.value)}
+            aria-label="Event title"
+            className="w-full rounded-lg border border-white/10 bg-black/55 px-2.5 py-1.5 text-xs font-semibold text-white focus:border-[#00e5ff]/50 focus:outline-none disabled:opacity-60"
+          />
           <p className="text-zinc-400">
             {new Date(card.draft.startIso).toLocaleString([], {
               dateStyle: "medium",
               timeStyle: "short",
-            })}{" "}
+            })}
+            {card.draft.endIso
+              ? ` – ${new Date(card.draft.endIso).toLocaleTimeString([], {
+                  timeStyle: "short",
+                })}`
+              : ""}{" "}
             ({card.draft.timeZone})
           </p>
+          {card.draft.location && (
+            <p className="text-[11px] text-zinc-400">
+              Location: {card.draft.location}
+            </p>
+          )}
         </div>
         {eventError && (
           <p className="text-xs text-red-400">{eventError}</p>
@@ -288,7 +321,7 @@ export function ActionCardView({
           <button
             type="button"
             disabled={creatingEvent}
-            onClick={() => handleConfirmDraft(card.draft)}
+            onClick={() => handleConfirmDraft(editedDraft)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#ff3046] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ff465a] disabled:opacity-60 transition cursor-pointer"
           >
             {creatingEvent && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

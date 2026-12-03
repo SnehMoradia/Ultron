@@ -364,6 +364,7 @@ class UltronAudioPlayer {
         audio.onplay = null;
         audio.onended = null;
         audio.onerror = null;
+        signal.removeEventListener("abort", onAbort);
         if (this.currentObjectUrl === url) {
           URL.revokeObjectURL(url);
           this.currentObjectUrl = null;
@@ -374,20 +375,33 @@ class UltronAudioPlayer {
         else resolve();
       };
 
+      const onAbort = () => finish();
+      if (signal.aborted) {
+        finish();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+
       audio.onplay = () => {
         this.onStateCb?.(true);
         this.startVisualizerLoop();
       };
       audio.onended = () => finish();
       audio.onerror = () => finish(new Error("Streamed audio playback error."));
+      mediaSource.addEventListener(
+        "error",
+        () => finish(new Error("MediaSource stream error.")),
+        { once: true }
+      );
 
       mediaSource.addEventListener(
         "sourceopen",
         async () => {
+          const reader = stream.getReader();
           try {
             const sourceBuffer = mediaSource.addSourceBuffer("audio/mpeg");
-            const reader = stream.getReader();
             let startedPlayback = false;
+            let playbackError: unknown = null;
 
             const waitForBuffer = () =>
               new Promise<void>((res) => {
@@ -402,26 +416,44 @@ class UltronAudioPlayer {
                 sourceBuffer.addEventListener("updateend", onEnd);
               });
 
-            while (true) {
+            const startPlayback = async () => {
+              if (startedPlayback || signal.aborted) return;
+              startedPlayback = true;
+              try {
+                if (this.audioCtx && this.audioCtx.state === "suspended") {
+                  await this.audioCtx.resume().catch(() => {});
+                }
+                await audio.play();
+              } catch (err) {
+                playbackError = err;
+                await reader.cancel().catch(() => {});
+                finish(err);
+              }
+            };
+
+            while (!settled) {
               if (signal.aborted) {
                 await reader.cancel().catch(() => {});
                 break;
               }
               const { done, value } = await reader.read();
-              if (done) break;
+              if (done || settled) break;
               if (value && value.byteLength > 0) {
                 await waitForBuffer();
-                if (signal.aborted || mediaSource.readyState !== "open") break;
+                if (signal.aborted || settled || mediaSource.readyState !== "open") {
+                  break;
+                }
                 const copy = new Uint8Array(value.byteLength);
                 copy.set(value);
                 sourceBuffer.appendBuffer(copy);
                 await waitForBuffer();
-                if (!startedPlayback && !signal.aborted) {
-                  startedPlayback = true;
-                  audio.play().catch(() => {});
+                if (!startedPlayback && !signal.aborted && !settled) {
+                  void startPlayback();
                 }
               }
             }
+
+            if (playbackError || settled) return;
 
             if (!signal.aborted && mediaSource.readyState === "open") {
               await waitForBuffer();
@@ -429,10 +461,13 @@ class UltronAudioPlayer {
                 mediaSource.endOfStream();
               }
               if (!startedPlayback) {
-                await audio.play().catch(() => {});
+                await startPlayback();
               }
+            } else if (!startedPlayback && !signal.aborted) {
+              finish(new Error("Audio stream closed before playback started."));
             }
           } catch (err) {
+            await reader.cancel().catch(() => {});
             finish(err);
           }
         },
